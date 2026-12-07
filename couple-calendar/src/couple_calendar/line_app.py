@@ -7,8 +7,8 @@
 
 テキストと画像のメッセージを受け付ける。
   - 1:1 トーク: 送られたテキスト・画像にそのまま応答する。画像を複数枚まとめて送ったときは、全部そろってから1回で読む
-  - グループ   : 呼びかけ（「りまいんたろう、〜」かメンション）にだけ応答する。グループに送られた画像は少しの間覚えておき、
-                 次の呼びかけ（「りまいんたろう、これ入れて」など）と一緒に読む
+  - グループ   : 呼びかけがなくても、すべてのテキストに応答する（「りまいんたろう、〜」やメンションの部分は取り除いて読む）。
+                 グループに送られた画像は少しの間覚えておき、次のテキスト（「これ入れて」など）と一緒に読む
 """
 
 from __future__ import annotations
@@ -264,10 +264,10 @@ class LineBot:
             return
 
         if not chat.direct:
+            # グループでも呼びかけなしで応答する。呼びかけがあれば、その部分を除いて読む
             addressed = self._addressed_text(event.message)
-            if addressed is None:
-                return  # グループでは、呼びかけられたときだけ応答する
-            text = addressed
+            if addressed is not None:
+                text = addressed
 
         if text in ("リセット", "reset"):
             self.concierge.reset(chat.chat_id)
@@ -312,7 +312,7 @@ class LineBot:
             return
 
         if not chat.direct:
-            self._remember_group_image(chat.chat_id, image)  # 次の呼びかけで使う
+            self._remember_group_image(chat.chat_id, image)  # 次のテキストと一緒に読む
             return
 
         image_set = message.image_set

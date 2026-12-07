@@ -161,15 +161,15 @@ def test_id_command_shows_group_id(setup):
     assert "G1" in bot.replies[0][1] and "U_taro" in bot.replies[0][1]
 
 
-def test_group_needs_trigger_word_or_mention(setup):
+def test_group_replies_without_a_call(setup):
     bot, concierge, client, _ = setup()
     _post(client, [text_event("今日の夕飯どうする？", GROUP, event_id="a")])
-    assert concierge.calls == []
-
+    # 呼びかけやメンションがあれば、その部分を除いて読む
     _post(client, [text_event("りまいんたろう、今週の予定は？", GROUP, event_id="b")])
     mention = {"mentionees": [{"index": 0, "length": 7, "type": "user", "userId": "Ubot", "isSelf": True}]}
     _post(client, [text_event("@カレンダー係 土曜空いてる？", GROUP, event_id="c", mention=mention)])
     assert [(c["chat"], c["speaker"], c["text"]) for c in concierge.calls] == [
+        ("G1", "たろう", "今日の夕飯どうする？"),
         ("G1", "たろう", "今週の予定は？"),
         ("G1", "たろう", "土曜空いてる？"),
     ]
