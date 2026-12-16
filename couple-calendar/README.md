@@ -26,6 +26,10 @@
 | 画像から登録 | 学校のお便り・チラシ・招待状・予約完了画面のスクショを送ると、日時を読み取って登録 |
 | 文章から登録 | 予定が書かれたメールやメッセージを貼り付けて送ると、そこから登録 |
 | 仕事の出張・移動 | 仕事のカレンダーから出張・移動だけを3日に1回自動で写す。「仕事の出張を入れて」と頼めばすぐ写す（任意） |
+| リマインド | 「明日の7時に燃えるごみって教えて」「歯医者の1時間前に声かけて」「はなこに18時に牛乳って送って」 |
+| カレンダーの画像 | 「今週の予定を画像で」「来月のカレンダー見せて」（週の予定表・月のカレンダーを画像で送る） |
+| メールを送る | 「不動産屋に日曜希望ってメールして」→ 下書きを見せて「送って」で送信（Gmail の持ち主だけ・任意） |
+| 乗換案内・経路 | 「新宿から箱根湯本まで何時の電車に乗ればいい？」（Web で調べて答える） |
 
 予定には **担当者**（夫・妻・ふたり）が付きます。担当者ごとに予定の色が変わるので、カレンダーアプリでもひと目で分かります。カレンダーアプリから直接入れた予定も、色か作成者のアカウントで担当者を見分けます。
 
@@ -245,6 +249,46 @@ gcloud scheduler jobs run couple-work-trips --location $REGION
 - 手元で1回だけ試すときは `uv run couple-calendar-sync`（`.env` に `ANTHROPIC_API_KEY` が必要）。
 - 見る期間は `WORK_SYNC_DAYS`（日数、既定56日＝8週間）で変えられます。
 
+### 7. リマインド・カレンダー画像・メール送信を使う
+
+リマインドの予約・メールの下書き・送るカレンダー画像は、Cloud Storage のバケットに置きます（Cloud Run はインスタンスが入れ替わるとメモリの中身が消えるため）。
+
+```bash
+BUCKET=${PROJECT_ID}-state
+SA=couple-calendar@${PROJECT_ID}.iam.gserviceaccount.com
+gcloud storage buckets create gs://$BUCKET --location $REGION --uniform-bucket-level-access --public-access-prevention
+# 画像とメールの下書きは7日で自動で消す
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":7,"matchesPrefix":["media/","drafts/"]}}]}' > lifecycle.json
+gcloud storage buckets update gs://$BUCKET --lifecycle-file lifecycle.json
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member serviceAccount:$SA --role roles/storage.objectAdmin
+
+URL=$(gcloud run services describe couple-concierge --region $REGION --format 'value(status.url)')
+gcloud run services update couple-concierge --region $REGION \
+  --update-env-vars STATE_BUCKET=$BUCKET,PUBLIC_BASE_URL=$URL
+
+# リマインドを送るために、毎分 /tasks/send-reminders を呼ぶ
+gcloud scheduler jobs create http couple-reminders \
+  --location $REGION --schedule "* * * * *" --time-zone "Asia/Tokyo" \
+  --uri "$URL/tasks/send-reminders" --http-method POST \
+  --headers "X-Cron-Secret=$(gcloud secrets versions access latest --secret cron-secret)" \
+  --attempt-deadline 60s
+```
+
+- **リマインド** はプッシュメッセージで届くので、LINE の無料プランの月200通に数えられます（返信は数えられません）。
+- **カレンダー画像** は `PUBLIC_BASE_URL/media/<推測できない名前>.png` で LINE に渡します。画像の URL を知っている人なら見られるので、トークの外には貼らないでください（7日で消えます）。
+- **メール送信**（任意）は、Gmail の **アプリパスワード** で送ります（Google アカウントの2段階認証をオンにしてから、<https://myaccount.google.com/apppasswords> で作る）。送れるのは `EMAIL_SENDER`（既定 `member1`）の人の依頼だけで、下書きを見せて、次の発言で本人が「送って」と言ったときだけ送ります（同じ発言の中では送れないよう、プログラムで止めています）。
+
+```bash
+# アプリパスワードは画面に出さずに Secret Manager へ
+read -rsp "Gmail のアプリパスワード: " P && printf %s "$P" | gcloud secrets create gmail-app-password --data-file=- && unset P
+gcloud secrets add-iam-policy-binding gmail-app-password --member serviceAccount:$SA --role roles/secretmanager.secretAccessor
+gcloud run services update couple-concierge --region $REGION \
+  --update-env-vars GMAIL_ADDRESS=あなた@gmail.com \
+  --update-secrets GMAIL_APP_PASSWORD=gmail-app-password:latest
+```
+
+- **乗換案内・経路** は Claude の Web 検索（`web_search` / `web_fetch`）で調べます。設定は不要です。止めるときは `WEB_SEARCH=false`。
+
 ---
 
 ## LINEでの使い方のコツ
@@ -257,9 +301,10 @@ gcloud scheduler jobs run couple-work-trips --location $REGION
 
 ## 料金の目安
 
-- **LINE**: 無料プランで使えます。コンシェルジュの返事はすべて「返信」なので、月の通数に数えられません（返信が間に合わなかったときのプッシュだけが数に入ります）。
+- **LINE**: 無料プランで使えます。コンシェルジュの返事はすべて「返信」なので、月の通数に数えられません（返信が間に合わなかったときのプッシュと、リマインドだけが数に入ります。無料プランは月200通）。
 - **Cloud Run / Secret Manager / Cloud Scheduler**: 夫婦で使う程度なら、ほぼ無料枠に収まります（Cloud Scheduler は3ジョブまで無料）。
-- **Claude API**: やりとり1回ごとに使った分だけかかります。画像は文字だけより多めにかかります。仕事のカレンダーの自動取り込みも、3日に1回その分がかかります。安くしたいときは `CLAUDE_EFFORT=low` にするか、`CLAUDE_MODEL` をより安いモデルに変えてください。
+- **Cloud Storage**: リマインド・画像は小さいので、ほぼ無料です。
+- **Claude API**: やりとり1回ごとに使った分だけかかります。乗換案内などで Web 検索を使うと、検索1回ごとに少し上乗せされます（1,000回で10ドル）。画像は文字だけより多めにかかります。仕事のカレンダーの自動取り込みも、3日に1回その分がかかります。安くしたいときは `CLAUDE_EFFORT=low` にするか、`CLAUDE_MODEL` をより安いモデルに変えてください。
 
 ## ファイル構成
 
@@ -269,7 +314,11 @@ couple-calendar/
 │   ├── config.py      設定（.env / 環境変数）
 │   ├── gcal.py        Googleカレンダーの読み書き、担当者の判定、空き時間の計算
 │   ├── tools.py       カレンダー操作ツール（Claude Code と LINE で共通）
-│   ├── concierge.py   LINEのコンシェルジュ（Claude API + ツール）
+│   ├── concierge.py   LINEのコンシェルジュ（Claude API + ツール + Web 検索）
+│   ├── extras.py      LINE専用のツール（リマインド・カレンダー画像・メール送信）
+│   ├── reminders.py   リマインドの予約帳
+│   ├── calimage.py    カレンダーの画像を描く
+│   ├── store.py       リマインドなどの置き場所（Cloud Storage）
 │   ├── images.py      LINEで受け取った画像の縮小・向きの補正
 │   ├── line_app.py    LINEのWebhookサーバー（FastAPI）
 │   ├── mcp_server.py  Claude Code用のMCPサーバー
@@ -297,4 +346,7 @@ uv run --extra dev pytest
 | グループで画像を読んでくれない | 画像を送ってから15分以内にテキストを書いているか（画像だけでは反応しません） |
 | Claude Code で「まだ設定されていません」と出る | `couple-calendar/.env` を作り、`GOOGLE_CALENDAR_ID` などを入れたか |
 | 個人カレンダーの空き時間が反映されない | 個人カレンダーをサービスアカウントに共有したか（返信に「参照できませんでした」と出ます） |
+| リマインドが届かない | Cloud Scheduler の `couple-reminders` が動いているか、LINE の月の無料通数が残っているか |
+| カレンダー画像が届かない | `PUBLIC_BASE_URL` がこのサービスの URL か、`STATE_BUCKET` にサービスアカウントの権限があるか |
+| メールが送れない | アプリパスワードが正しいか（2段階認証がオンか）、`GMAIL_ADDRESS` が合っているか |
 | 「仕事のカレンダーを読めません」 | 仕事のカレンダーをサービスアカウントに「すべての予定の詳細」で共有したか、`MEMBERx_WORK_CALENDAR_ID` が正しいか |

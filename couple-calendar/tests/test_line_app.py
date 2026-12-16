@@ -52,12 +52,12 @@ class RecordingBot(LineBot):
         self.contents: dict[str, bytes] = {}
         self.fail_reply = False
 
-    def reply(self, reply_token, text):
+    def reply(self, reply_token, text, extra=()):
         if self.fail_reply:
             raise ApiException(status=400, reason="Invalid reply token")
         self.replies.append((reply_token, text))
 
-    def push(self, to, text):
+    def push(self, to, text, extra=()):
         self.pushes.append((to, text))
 
     def show_loading(self, user_id):

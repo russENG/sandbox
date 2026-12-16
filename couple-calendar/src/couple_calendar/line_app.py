@@ -3,6 +3,8 @@
 エンドポイント:
   POST /callback                LINE からの Webhook（署名を検証する）
   POST /tasks/sync-work-trips   仕事のカレンダーの出張・移動を取り込む（Cloud Scheduler から X-Cron-Secret 付きで呼ぶ）
+  POST /tasks/send-reminders    時刻が来たリマインドを送る（Cloud Scheduler から毎分、X-Cron-Secret 付きで呼ぶ）
+  GET  /media/<名前>.png        LINE に送ったカレンダー画像（LINE のサーバーが取りに来る）
   GET  /healthz                 ヘルスチェック
 
 テキストと画像のメッセージを受け付ける。
@@ -18,17 +20,19 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Sequence
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from linebot.v3 import WebhookParser
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
     ApiClient,
     Configuration,
+    ImageMessage,
     MessagingApi,
     MessagingApiBlob,
     PushMessageRequest,
@@ -48,8 +52,11 @@ from linebot.v3.webhooks import (
 
 from .concierge import IMAGE_ONLY_TEXT, Concierge
 from .config import Member, Settings, get_settings
+from .extras import Extras, GmailSender, MediaStore
 from .gcal import CoupleCalendar
 from .images import ImageInput, prepare_image
+from .reminders import ReminderBook
+from .store import GcsStore, MemoryStore
 from .work_sync import WorkTripSync, build_sync
 
 log = logging.getLogger(__name__)
@@ -112,12 +119,41 @@ class _Chat:
     direct: bool  # 1:1 トークか
 
 
+def extra_messages(answer: str) -> list:
+    """返信の文章のほかに送るメッセージ（メールの下書きなどの文章と、カレンダー画像）。"""
+    notices = [TextMessage(text=t[: LINE_TEXT_LIMIT]) for t in getattr(answer, "notices", ())]
+    images = [ImageMessage(original_content_url=u, preview_image_url=u) for u in getattr(answer, "image_urls", ())]
+    return notices + images
+
+
+def _compose(text: str, extra: Sequence) -> list:
+    """返信の文章 → 画像の順に並べる。ただしメールの下書きなどの文章は、返信（「送ってよいですか？」）の前に置く。
+
+    LINE は1回に5通までなので、超える分は文章の後ろを削る。
+    """
+    notices = [m for m in extra if isinstance(m, TextMessage)]
+    images = [m for m in extra if not isinstance(m, TextMessage)]
+    room = max(1, LINE_MAX_MESSAGES - len(notices) - len(images))
+    texts = [TextMessage(text=t) for t in split_for_line(text)][:room]
+    return (notices + texts + images)[:LINE_MAX_MESSAGES]
+
+
 class LineBot:
-    def __init__(self, settings: Settings, concierge: Concierge, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        concierge: Concierge,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        reminders: ReminderBook | None = None,
+        media: MediaStore | None = None,
+    ) -> None:
         if not settings.line_channel_secret or not settings.line_channel_access_token:
             raise RuntimeError("LINE_CHANNEL_SECRET と LINE_CHANNEL_ACCESS_TOKEN を設定してください。")
         self.settings = settings
         self.concierge = concierge
+        self.reminders = reminders
+        self.media = media
         self.parser = WebhookParser(settings.line_channel_secret)
         self._line_config = Configuration(access_token=settings.line_channel_access_token)
         self._clock = clock
@@ -128,19 +164,15 @@ class LineBot:
 
     # ------------------------------------------------------------------ LINE API
 
-    def reply(self, reply_token: str, text: str) -> None:
+    def reply(self, reply_token: str, text: str, extra: Sequence = ()) -> None:
         with ApiClient(self._line_config) as client:
             MessagingApi(client).reply_message(
-                ReplyMessageRequest(
-                    reply_token=reply_token, messages=[TextMessage(text=t) for t in split_for_line(text)]
-                )
+                ReplyMessageRequest(reply_token=reply_token, messages=_compose(text, extra))
             )
 
-    def push(self, to: str, text: str) -> None:
+    def push(self, to: str, text: str, extra: Sequence = ()) -> None:
         with ApiClient(self._line_config) as client:
-            MessagingApi(client).push_message(
-                PushMessageRequest(to=to, messages=[TextMessage(text=t) for t in split_for_line(text)])
-            )
+            MessagingApi(client).push_message(PushMessageRequest(to=to, messages=_compose(text, extra)))
 
     def show_loading(self, user_id: str) -> None:
         """「入力中…」のアニメーションを出す（1:1 トークのみ対応）。失敗しても処理は続ける。"""
@@ -161,14 +193,29 @@ class LineBot:
         """返信する。返信トークンが使えなかったとき（処理に時間がかかって期限が切れた等）だけプッシュで送る。
 
         返信は無料で通数にも数えられないが、プッシュは月の無料通数を使う。
+        text が Concierge の返信（Answer）なら、カレンダー画像やメールの下書きも一緒に送る。
         """
+        extra = extra_messages(text)
         try:
-            self.reply(reply_token, text)
+            self.reply(reply_token, text, extra)
         except ApiException as e:
             if e.status != 400 or not chat_id:
                 raise
             log.warning("返信トークンが使えなかったため、プッシュで送ります: %s", e.reason)
-            self.push(chat_id, text)
+            self.push(chat_id, text, extra)
+
+    def send_due_reminders(self, now: datetime) -> int:
+        """時刻が来たリマインドを送る（プッシュなので、月の無料通数を使う）。送った件数を返す。"""
+        if self.reminders is None:
+            return 0
+        sent = 0
+        for r in self.reminders.take_due(now):
+            try:
+                self.push(r["to"], f"【リマインド】\n{r['message']}")
+                sent += 1
+            except Exception:
+                log.exception("リマインドの送信に失敗しました: %s", r.get("id"))
+        return sent
 
     # ------------------------------------------------------------------ Webhook
 
@@ -363,7 +410,21 @@ class LineBot:
 def _default_bot() -> LineBot:
     settings = get_settings()
     calendar = CoupleCalendar(settings)
-    return LineBot(settings, Concierge(settings, calendar))
+    if settings.state_bucket:
+        store = GcsStore(settings.state_bucket)
+    else:
+        log.warning("STATE_BUCKET が未設定のため、リマインドなどをメモリに置きます（再起動で消えます）")
+        store = MemoryStore()
+    reminders = ReminderBook(store, settings.timezone)
+    media = MediaStore(store, settings.public_base_url) if settings.public_base_url else None
+    mailer = (
+        GmailSender(settings.gmail_address, settings.gmail_app_password)
+        if settings.gmail_address and settings.gmail_app_password
+        else None
+    )
+    extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer)
+    concierge = Concierge(settings, calendar, extras=extras)
+    return LineBot(settings, concierge, reminders=reminders, media=media)
 
 
 def create_app(
@@ -412,14 +473,31 @@ def create_app(
         await run_in_threadpool(bot.handle_events, events)
         return PlainTextResponse("OK")
 
-    @app.post("/tasks/sync-work-trips")
-    async def sync_work_trips(request: Request) -> dict:
-        sync = get_sync()
-        secret = sync.settings.cron_secret
+    def check_cron(request: Request, secret: str | None) -> None:
         given = request.headers.get("x-cron-secret", "")
         if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
             raise HTTPException(status_code=403, detail="forbidden")
+
+    @app.post("/tasks/sync-work-trips")
+    async def sync_work_trips(request: Request) -> dict:
+        sync = get_sync()
+        check_cron(request, sync.settings.cron_secret)
         return await run_in_threadpool(run_sync, sync)
+
+    @app.post("/tasks/send-reminders")
+    async def send_reminders(request: Request) -> dict:
+        bot = get_bot()
+        check_cron(request, bot.settings.cron_secret)
+        now = bot.concierge.calendar.now()
+        return {"sent": await run_in_threadpool(bot.send_due_reminders, now)}
+
+    @app.get("/media/{name}")
+    async def media(name: str) -> Response:
+        bot = get_bot()
+        data = await run_in_threadpool(bot.media.get, name) if bot.media else None
+        if data is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return Response(content=data, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     return app
 

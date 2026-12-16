@@ -47,6 +47,12 @@ class Settings:
     cron_secret: str | None = None  # 自動取り込みの呼び出し用の合言葉
     work_sync_days: int = 56  # 自動取り込みで先まで見る日数
     concierge_name: str = "りまいんたろう"  # LINE のコンシェルジュの名前（グループでの呼びかけにも使う）
+    state_bucket: str | None = None  # リマインド・メールの下書き・送る画像を置く Cloud Storage バケット
+    public_base_url: str | None = None  # このサービスの URL（LINE に画像を送るときに使う）
+    gmail_address: str | None = None  # メールを送る Gmail アドレス
+    gmail_app_password: str | None = None  # その Gmail のアプリパスワード
+    email_sender_key: str = "member1"  # メール送信を頼めるメンバー（Gmail の持ち主）
+    web_search: bool = True  # 乗換案内などを Web 検索で調べる
 
     def member_by_key(self, key: str) -> Member | None:
         return next((m for m in self.members if m.key == key), None)
@@ -127,6 +133,12 @@ def load_settings() -> Settings:
         work_sync_days=int(_env("WORK_SYNC_DAYS", "56")),
         concierge_name=concierge_name,
         mcp_user_name=_env("MCP_USER_NAME"),
+        state_bucket=_env("STATE_BUCKET"),
+        public_base_url=_env("PUBLIC_BASE_URL"),
+        gmail_address=_env("GMAIL_ADDRESS"),
+        gmail_app_password=_env("GMAIL_APP_PASSWORD"),
+        email_sender_key=_env("EMAIL_SENDER", "member1"),
+        web_search=(_env("WEB_SEARCH", "true") or "").lower() in ("1", "true", "yes"),
     )
 
 
