@@ -54,6 +54,7 @@ from .concierge import IMAGE_ONLY_TEXT, Concierge
 from .config import Member, Settings, get_settings
 from .extras import Extras, GmailSender, MediaStore
 from .gcal import CoupleCalendar
+from .history import ChatHistory
 from .images import ImageInput, prepare_image
 from .reminders import ReminderBook
 from .store import GcsStore, MemoryStore
@@ -119,6 +120,14 @@ class _Chat:
     direct: bool  # 1:1 トークか
 
 
+def _record_text(answer: str) -> str:
+    """履歴に残す返信の文章（メールの下書きやリマインドの予約内容、画像を送ったことも含める）。"""
+    parts = [*getattr(answer, "notices", ()), str(answer)]
+    if getattr(answer, "image_urls", ()):
+        parts.append(f"（カレンダーの画像を{len(answer.image_urls)}枚送信）")
+    return "\n".join(parts)
+
+
 def extra_messages(answer: str) -> list:
     """返信の文章のほかに送るメッセージ（メールの下書きなどの文章と、カレンダー画像）。"""
     notices = [TextMessage(text=t[: LINE_TEXT_LIMIT]) for t in getattr(answer, "notices", ())]
@@ -147,6 +156,7 @@ class LineBot:
         *,
         reminders: ReminderBook | None = None,
         media: MediaStore | None = None,
+        history: ChatHistory | None = None,
     ) -> None:
         if not settings.line_channel_secret or not settings.line_channel_access_token:
             raise RuntimeError("LINE_CHANNEL_SECRET と LINE_CHANNEL_ACCESS_TOKEN を設定してください。")
@@ -154,6 +164,7 @@ class LineBot:
         self.concierge = concierge
         self.reminders = reminders
         self.media = media
+        self.history = history
         self.parser = WebhookParser(settings.line_channel_secret)
         self._line_config = Configuration(access_token=settings.line_channel_access_token)
         self._clock = clock
@@ -164,15 +175,18 @@ class LineBot:
 
     # ------------------------------------------------------------------ LINE API
 
-    def reply(self, reply_token: str, text: str, extra: Sequence = ()) -> None:
+    def reply(self, reply_token: str, text: str, extra: Sequence = ()) -> list[str]:
+        """返信して、送ったメッセージの ID を返す（リプライで引用されたときに、どの返信か分かるように記録する）。"""
         with ApiClient(self._line_config) as client:
-            MessagingApi(client).reply_message(
+            resp = MessagingApi(client).reply_message(
                 ReplyMessageRequest(reply_token=reply_token, messages=_compose(text, extra))
             )
+        return [m.id for m in (getattr(resp, "sent_messages", None) or [])]
 
-    def push(self, to: str, text: str, extra: Sequence = ()) -> None:
+    def push(self, to: str, text: str, extra: Sequence = ()) -> list[str]:
         with ApiClient(self._line_config) as client:
-            MessagingApi(client).push_message(PushMessageRequest(to=to, messages=_compose(text, extra)))
+            resp = MessagingApi(client).push_message(PushMessageRequest(to=to, messages=_compose(text, extra)))
+        return [m.id for m in (getattr(resp, "sent_messages", None) or [])]
 
     def show_loading(self, user_id: str) -> None:
         """「入力中…」のアニメーションを出す（1:1 トークのみ対応）。失敗しても処理は続ける。"""
@@ -197,12 +211,36 @@ class LineBot:
         """
         extra = extra_messages(text)
         try:
-            self.reply(reply_token, text, extra)
+            ids = self.reply(reply_token, text, extra)
         except ApiException as e:
             if e.status != 400 or not chat_id:
                 raise
             log.warning("返信トークンが使えなかったため、プッシュで送ります: %s", e.reason)
-            self.push(chat_id, text, extra)
+            ids = self.push(chat_id, text, extra)
+        self._record(chat_id, self.settings.concierge_name, _record_text(text), message_ids=ids or ())
+
+    # ---- 履歴
+
+    def _now(self) -> datetime:
+        return self.concierge.calendar.now()
+
+    def _record(self, chat_id: str | None, speaker: str, text: str, *, at: datetime | None = None, **kw) -> None:
+        """トークの履歴に残す。記録に失敗しても、返信は止めない。"""
+        if self.history is None:
+            return
+        try:
+            self.history.record(chat_id, speaker=speaker, text=text, at=at or self._now(), **kw)
+        except Exception:
+            log.warning("トーク履歴の記録に失敗しました", exc_info=True)
+
+    def _record_incoming(self, event: MessageEvent, chat: "_Chat", text: str) -> None:
+        self._record(
+            chat.chat_id,
+            chat.member.name if chat.member else "不明",
+            text,
+            message_ids=[event.message.id],
+            quoted_message_id=getattr(event.message, "quoted_message_id", None),
+        )
 
     def send_due_reminders(self, now: datetime) -> int:
         """時刻が来たリマインドを送る（プッシュなので、月の無料通数を使う）。送った件数を返す。"""
@@ -210,11 +248,16 @@ class LineBot:
             return 0
         sent = 0
         for r in self.reminders.take_due(now):
+            text = f"【リマインド】\n{r['message']}"
             try:
-                self.push(r["to"], f"【リマインド】\n{r['message']}")
-                sent += 1
+                ids = self.push(r["to"], text)
             except Exception:
-                log.exception("リマインドの送信に失敗しました: %s", r.get("id"))
+                retry = self.reminders.put_back(r)
+                log.exception("リマインドの送信に失敗しました（%s）: %s", "次の回にもう一度送ります" if retry else "あきらめます", r.get("id"))
+                continue
+            sent += 1
+            log.info("リマインドを送りました: id=%s at=%s to=%s", r.get("id"), r.get("at"), r.get("to"))
+            self._record(r["to"], f"{self.settings.concierge_name}（リマインド）", text, at=now, message_ids=ids or ())
         return sent
 
     # ------------------------------------------------------------------ Webhook
@@ -320,6 +363,7 @@ class LineBot:
             self.concierge.reset(chat.chat_id)
             self._take_group_images(chat.chat_id)
             self.reply(event.reply_token, "会話をリセットしました。")
+            self._record(chat.chat_id, "（システム）", "会話をリセットしました", reset=True)
             return
 
         images: list[ImageInput] = []
@@ -333,7 +377,12 @@ class LineBot:
                     f"（このトークに少し前に送られた画像を{len(images)}枚添付します。発言の内容に関係するときだけ使ってください）"
                 )
 
-        answer = self.concierge.reply(chat.chat_id, chat.member.name, text, images)
+        quoted = getattr(event.message, "quoted_message_id", None)
+        try:
+            answer = self.concierge.reply(chat.chat_id, chat.member.name, text, images, quoted_message_id=quoted)
+        finally:
+            # 今の発言は、返信を考えたあとに記録する（考える前に記録すると、履歴と今の発言が二重に渡る）
+            self._record_incoming(event, chat, event.message.text.strip())
         self.respond(event.reply_token, chat.chat_id, answer)
 
     # ---- 画像
@@ -360,6 +409,7 @@ class LineBot:
 
         if not chat.direct:
             self._remember_group_image(chat.chat_id, image)  # 次のテキストと一緒に読む
+            self._record_incoming(event, chat, "（画像）")
             return
 
         image_set = message.image_set
@@ -374,7 +424,10 @@ class LineBot:
         if len(images) > MAX_IMAGES_PER_TURN:
             images = images[:MAX_IMAGES_PER_TURN]
             text = f"{IMAGE_ONLY_TEXT}（画像が多いため、最初の{MAX_IMAGES_PER_TURN}枚だけ添付しています。残りは分けて送るよう伝えてください）"
-        answer = self.concierge.reply(chat.chat_id, chat.member.name, text, images)
+        try:
+            answer = self.concierge.reply(chat.chat_id, chat.member.name, text, images)
+        finally:
+            self._record_incoming(event, chat, f"（画像{len(images)}枚）" if len(images) > 1 else "（画像）")
         self.respond(event.reply_token, chat.chat_id, answer)
 
     def _collect_image_set(
@@ -423,8 +476,9 @@ def _default_bot() -> LineBot:
         else None
     )
     extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer)
-    concierge = Concierge(settings, calendar, extras=extras)
-    return LineBot(settings, concierge, reminders=reminders, media=media)
+    history = ChatHistory(store, settings.timezone)
+    concierge = Concierge(settings, calendar, extras=extras, history=history)
+    return LineBot(settings, concierge, reminders=reminders, media=media, history=history)
 
 
 def create_app(

@@ -156,8 +156,13 @@ def build_extra_tools(x: Extras) -> list[Callable[..., str]]:
         if not target:
             raise CalendarError("送り先のトークが分かりません。")
         r = x.reminders.add(to=target, chat_id=turn.chat_id, when=at, message=message.strip(), created_by=turn.speaker_name)
+        # 予約できたことを、Claude の返信とは別にそのまま届ける（言っただけで予約していない、を防ぐ）
+        turn.notices.append(
+            f"⏰ リマインドを予約しました\n{at.month}/{at.day}({weekday_ja(at.date())}) {at:%H:%M}\n"
+            f"送り先: {target_label}\n内容: {r['message']}"
+        )
         return _json({"ok": True, "id": r["id"], "at": r["at"], "weekday": weekday_ja(at.date()), "to": target_label,
-                      "message": r["message"]})
+                      "message": r["message"], "note": "予約内容はトークに自動で届きます。"})
 
 
     def list_reminders() -> str:

@@ -18,6 +18,7 @@ from anthropic import beta_tool
 from .config import Settings
 from .extras import Extras, Turn, build_extra_tools, current_turn
 from .gcal import CoupleCalendar, weekday_ja
+from .history import ChatHistory, format_line
 from .images import ImageInput
 from .tools import build_tools
 
@@ -39,7 +40,9 @@ WEB_TOOLS = [
 
 REMINDER_SECTION = """
 # リマインド
-- 「〜時に教えて」「明日の朝、〜って言って」などと頼まれたら create_reminder で予約してください。予約したら日時（曜日）と内容を復唱します。
+- 「〜時に教えて」「リマインドして」「前の日に知らせて」「声かけて」などと頼まれたら、必ず create_reminder で予約してください。LINE にお知らせが届くのは create_reminder で予約したものだけです。
+- カレンダーに「リマインド」「お知らせ」という予定を作っても、LINE には何も届きません。リマインドのために予定を作らないでください。予定の登録とリマインドの両方を頼まれたら、create_event と create_reminder の両方を使います。
+- 予約できたかは create_reminder の結果で確かめてから伝えてください。予約内容（日時・送り先・文面）は自動でトークに届くので、返信ではひとことで構いません。
 - 時刻がはっきりしないとき（「朝」「夕方」など）は、よくある時刻（朝7:00、夕方18:00など）で予約し、その時刻にしたことを伝えてください。
 - カレンダーの予定に合わせたリマインド（「歯医者の1時間前に」など）は、list_events で予定の時刻を確かめてから予約してください。
 - 一覧・取り消しには list_reminders / cancel_reminder を使います。決まった曜日にくり返すリマインドはまだできないので、そう伝えてください。
@@ -90,6 +93,12 @@ SYSTEM_TEMPLATE = """\
 - 予定がいくつも書かれているお便りでも、すべて登録して構いません。ただし、自分たちに関係しないことがはっきりしている項目（別の学年向けなど）は外し、外したことを伝えてください。
 - 予定と関係のない画像なら、ひとことで感想を返し、予定にしたいものがあれば教えてほしいと伝えてください。
 - 登録したら、何を登録したかを一覧で返し、「違うところがあれば教えてください」と添えてください。
+
+# これまでのやりとりを踏まえる
+- 新しい会話の最初の発言には [これまでのトーク（記録）] が付くことがあります。このトークの直近のやりとり（あなた自身の返信も含む）です。
+- 「これ」「それ」「さっきの」「それで入れて」などは、まず記録と会話の流れから、何を指すかを読み取ってください。直前のあなたの提案（「〜しましょうか？」）への「お願い」「それで」は、その提案を実行してよいという返事です。
+- [リプライ] が付いた発言は、引用されたメッセージへの返事です。指示語はそのメッセージを指します。
+- 記録を見ても何を指すか分からないときだけ、何のことか聞き返してください。届いていない画像や文章を想像で探さないでください。
 
 # 仕事のカレンダーから出張・移動を入れる
 - 「仕事の出張を入れて」「来月の出張を反映して」などと頼まれたら、list_work_events で仕事のカレンダーを見て、出張・移動の予定を共有カレンダーに写してください。写し方は list_work_events の説明に従ってください。
@@ -162,6 +171,7 @@ class Concierge:
         client: anthropic.Anthropic | None = None,
         *,
         extras: Extras | None = None,
+        history: ChatHistory | None = None,
         session_ttl: timedelta = timedelta(minutes=30),
         max_messages: int = 80,
     ) -> None:
@@ -169,7 +179,11 @@ class Concierge:
         self.calendar = calendar
         self.client = client or anthropic.Anthropic()
         self.extras = extras
-        functions = build_tools(calendar) + (build_extra_tools(extras) if extras else [])
+        self.history = history
+        # リマインドを予約できるときは、「リマインド」をカレンダーの予定として作らせない（LINE に届かないため）
+        functions = build_tools(calendar, reminder_guard=extras is not None) + (
+            build_extra_tools(extras) if extras else []
+        )
         self.tools: list[Any] = [beta_tool(fn) for fn in functions]
         if settings.web_search:
             self.tools += WEB_TOOLS
@@ -215,6 +229,37 @@ class Concierge:
     def _header(self, now: datetime, speaker: str | None) -> str:
         return f"[現在日時: {now:%Y-%m-%d}({weekday_ja(now.date())}) {now:%H:%M} / 発言者: {speaker or '不明'}]"
 
+    def _past_context(self, chat_id: str, now: datetime) -> str | None:
+        """新しい会話の始めに付ける、このトークの直近のやりとり（「リセット」より後のものだけ）。"""
+        if self.history is None:
+            return None
+        try:
+            records = self.history.recent(chat_id, now)
+        except Exception:
+            log.warning("トーク履歴を読めませんでした", exc_info=True)
+            return None
+        resets = [i for i, r in enumerate(records) if r.get("reset")]
+        if resets:
+            records = records[resets[-1] + 1 :]
+        if not records:
+            return None
+        lines = "\n".join(format_line(r) for r in records)
+        return f"[これまでのトーク（記録）]\n{lines}\n[記録ここまで]"
+
+    def _quote(self, quoted_message_id: str | None) -> str | None:
+        """LINE のリプライ（引用返信）で引用されたメッセージ。"""
+        if not quoted_message_id:
+            return None
+        rec = None
+        if self.history is not None:
+            try:
+                rec = self.history.find(quoted_message_id)
+            except Exception:
+                log.warning("引用されたメッセージを読めませんでした", exc_info=True)
+        if rec is None:
+            return "[リプライ] 次の発言は、以前のメッセージへのリプライ（引用返信）です。引用元は記録に残っていません。"
+        return f"[リプライ] 次の発言は、このメッセージへのリプライ（引用返信）です:\n{format_line(rec, 3000)}"
+
     def _run(self, thread: Any, content: str | list[dict]) -> tuple[str, bool]:
         """1ターン実行して (返信テキスト, この会話を続けてよいか) を返す。"""
         thread.append({"role": "user", "content": content})
@@ -242,18 +287,28 @@ class Concierge:
         speaker: str | None,
         text: str | None,
         images: Sequence[ImageInput] = (),
+        *,
+        quoted_message_id: str | None = None,
     ) -> Answer:
-        """発言（テキストと画像）に返信する。画像だけのときは、予定を読み取って登録するよう頼む。"""
+        """発言（テキストと画像）に返信する。画像だけのときは、予定を読み取って登録するよう頼む。
+
+        新しい会話を始めるときは、このトークの直近のやりとり（履歴）を読んでから答える。
+        LINE のリプライ（引用返信）なら、引用されたメッセージも一緒に渡す。
+        """
         now = self.calendar.now()
         body = (text or "").strip() or (IMAGE_ONLY_TEXT if images else "こんにちは")
-        message = f"{self._header(now, speaker)}\n{body}"
-        content: str | list[dict] = (
-            [*(img.to_block() for img in images), {"type": "text", "text": message}] if images else message
-        )
         member = next((m for m in self.settings.members if m.name == speaker), None)
         turn = Turn(chat_id=chat_id, speaker_key=member.key if member else None, speaker_name=speaker)
         session = self._session(chat_id, now)
         with session.lock:
+            parts = []
+            if not session.thread.messages:
+                parts.append(self._past_context(chat_id, now))
+            parts += [self._header(now, speaker), self._quote(quoted_message_id), body]
+            message = "\n".join(p for p in parts if p)
+            content: str | list[dict] = (
+                [*(img.to_block() for img in images), {"type": "text", "text": message}] if images else message
+            )
             token = current_turn.set(turn)
             try:
                 answer, healthy = self._run(session.thread, content)

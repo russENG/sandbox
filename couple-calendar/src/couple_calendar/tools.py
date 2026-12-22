@@ -20,8 +20,23 @@ def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
-def build_tools(cal: CoupleCalendar) -> list[Callable[..., str]]:
+REMINDER_WORDS = ("リマインド", "リマインダー")
+
+
+def build_tools(cal: CoupleCalendar, *, reminder_guard: bool = False) -> list[Callable[..., str]]:
+    """カレンダー操作ツールを作る。
+
+    reminder_guard: True なら「リマインド」をタイトルにした予定を作らせない（LINE でお知らせを予約できるとき。
+    カレンダーに入れても LINE には届かないため、create_reminder を使うよう促す）。
+    """
     settings = cal.settings
+
+    def _check_title(title: str | None) -> None:
+        if reminder_guard and title and any(w in title for w in REMINDER_WORDS):
+            raise CalendarError(
+                "リマインドはカレンダーの予定に入れても LINE に届きません。create_reminder で予約してください。"
+                "予定そのものも登録したいときは、タイトルから「リマインド」を外して登録してください。"
+            )
 
     def _owner(value: str) -> str:
         try:
@@ -88,6 +103,7 @@ def build_tools(cal: CoupleCalendar) -> list[Callable[..., str]]:
             busy: 空き時間検索で「ふさがっている」とみなすか。省略時は、時刻ありの予定は true、終日予定は false。旅行など終日でふさがる予定は true にする。
             work_event_id: 仕事のカレンダーから写す予定なら、list_work_events で得た元の予定の id。前に写した予定があれば、新しく作らずに上書きする。
         """
+        _check_title(title)
         event, created = cal.create_event(
             title=title,
             start=start,
@@ -165,6 +181,7 @@ def build_tools(cal: CoupleCalendar) -> list[Callable[..., str]]:
             location: 新しい場所（空文字で削除）。
             memo: 新しいメモ（空文字で削除）。
         """
+        _check_title(title)
         event = cal.update_event(
             event_id,
             title=title,

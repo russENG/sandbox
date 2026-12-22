@@ -257,8 +257,8 @@ gcloud scheduler jobs run couple-work-trips --location $REGION
 BUCKET=${PROJECT_ID}-state
 SA=couple-calendar@${PROJECT_ID}.iam.gserviceaccount.com
 gcloud storage buckets create gs://$BUCKET --location $REGION --uniform-bucket-level-access --public-access-prevention
-# 画像とメールの下書きは7日で自動で消す
-echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":7,"matchesPrefix":["media/","drafts/"]}}]}' > lifecycle.json
+# 画像とメールの下書きは7日、トークの履歴は90日で自動で消す
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":7,"matchesPrefix":["media/","drafts/"]}},{"action":{"type":"Delete"},"condition":{"age":90,"matchesPrefix":["history/","messages/"]}}]}' > lifecycle.json
 gcloud storage buckets update gs://$BUCKET --lifecycle-file lifecycle.json
 gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member serviceAccount:$SA --role roles/storage.objectAdmin
 
@@ -274,6 +274,7 @@ gcloud scheduler jobs create http couple-reminders \
   --attempt-deadline 60s
 ```
 
+- **トークの履歴**（夫婦の発言・りまいんたろうの返信・リマインド）もこのバケットに記録します（`history/` と `messages/`、90日で消える）。会話が途切れたあとに直近のやりとりを読み直したり、リプライで引用されたメッセージを探したりするのに使います。
 - **リマインド** はプッシュメッセージで届くので、LINE の無料プランの月200通に数えられます（返信は数えられません）。
 - **カレンダー画像** は `PUBLIC_BASE_URL/media/<推測できない名前>.png` で LINE に渡します。画像の URL を知っている人なら見られるので、トークの外には貼らないでください（7日で消えます）。
 - **メール送信**（任意）は、Gmail の **アプリパスワード** で送ります（Google アカウントの2段階認証をオンにしてから、<https://myaccount.google.com/apppasswords> で作る）。送れるのは `EMAIL_SENDER`（既定 `member1`）の人の依頼だけで、下書きを見せて、次の発言で本人が「送って」と言ったときだけ送ります（同じ発言の中では送れないよう、プログラムで止めています）。
@@ -296,7 +297,9 @@ gcloud run services update couple-concierge --region $REGION \
 - 「私」「自分」は送った人のこと、と理解します。「ふたりで」「一緒に」は二人の予定になります。
 - 画像を送ったあとに「これは、はなこの予定」「年は来年」などと続けて送ると、登録した内容を直してくれます。
 - 文字の多いお便りは、紙全体がまっすぐ写るように撮ると読み取りが正確になります。
-- 話の流れは30分覚えています（「それ19時に変えて」が通じます）。話題を変えたいときは「リセット」と送ります。
+- 話の流れは30分覚えています（「それ19時に変えて」が通じます）。30分以上あいても、トークの履歴（直近2日分）を読み直してから答えるので、「これで入れといて」が通じます。話題を変えたいときは「リセット」と送ります。
+- LINE の「リプライ」（メッセージを長押し →「リプライ」）で返事をすると、どのメッセージへの返事かを正確に読みます。
+- リマインドを予約すると「⏰ リマインドを予約しました」と日時・送り先・内容が必ず届きます。これが届かなければ予約されていません。
 - 「ID」と送ると、自分のユーザーIDとトークのIDを返します。
 
 ## 料金の目安
@@ -318,6 +321,7 @@ couple-calendar/
 │   ├── extras.py      LINE専用のツール（リマインド・カレンダー画像・メール送信）
 │   ├── reminders.py   リマインドの予約帳
 │   ├── calimage.py    カレンダーの画像を描く
+│   ├── history.py     トークの履歴の記録
 │   ├── store.py       リマインドなどの置き場所（Cloud Storage）
 │   ├── images.py      LINEで受け取った画像の縮小・向きの補正
 │   ├── line_app.py    LINEのWebhookサーバー（FastAPI）

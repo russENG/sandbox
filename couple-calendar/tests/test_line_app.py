@@ -27,7 +27,7 @@ class FakeConcierge:
         self.calls: list[dict] = []
         self.resets: list[str] = []
 
-    def reply(self, chat_id, speaker, text, images=()):
+    def reply(self, chat_id, speaker, text, images=(), quoted_message_id=None):
         self.calls.append({"chat": chat_id, "speaker": speaker, "text": text, "images": list(images)})
         return f"了解: {text}"
 

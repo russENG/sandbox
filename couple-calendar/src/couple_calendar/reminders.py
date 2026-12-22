@@ -14,6 +14,7 @@ from .store import Store, get_json, put_json
 
 PREFIX = "reminders/"
 STAMP = "%Y%m%dT%H%M"
+MAX_ATTEMPTS = 10  # 送信に失敗したら、次の回（1分後）にまた送る。この回数まで
 
 
 class ReminderBook:
@@ -52,6 +53,15 @@ class ReminderBook:
             if r.get("id") == reminder_id and r.get("chat_id") == chat_id:
                 return r if self.store.claim(key) else None
         return None
+
+    def put_back(self, reminder: dict) -> bool:
+        """送れなかったリマインドを予約帳に戻す（次の回にもう一度送る）。戻したら True。"""
+        reminder = {**reminder, "attempts": reminder.get("attempts", 0) + 1}
+        if reminder["attempts"] >= MAX_ATTEMPTS:
+            return False
+        when = datetime.fromisoformat(reminder["at"]).replace(tzinfo=self.tz)
+        put_json(self.store, self._key(when, reminder["id"]), reminder)
+        return True
 
     def take_due(self, now: datetime) -> list[dict]:
         """時刻が来た予約を取り出す（取り出したものは予約帳から消える）。"""
