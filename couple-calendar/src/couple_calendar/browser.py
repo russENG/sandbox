@@ -10,6 +10,7 @@ JavaScript で表示されるページも読め、画面の写真も撮れる。
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import select
 import socket
@@ -17,6 +18,8 @@ import socketserver
 import threading
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
 
 VIEW_WIDTH, VIEW_HEIGHT = 430, 1400  # スマホで読みやすい幅
 TEXT_LIMIT = 12000
@@ -162,6 +165,22 @@ class WebViewer:
         self._sandbox = sandbox  # Chromium 自身の隔離。PC では必ず使う（コンテナの中では使えない）
         self._lock = threading.Lock()  # メモリを使うので、同時に開くのは1つだけ
 
+    @staticmethod
+    def _goto(page, url: str, failures: dict[str, str], host: str):
+        """ページを開く。証明書の不足分の取得が間に合わないなど、一時的な失敗なら1回だけ開き直す。"""
+        from playwright.sync_api import Error, TimeoutError
+
+        try:
+            return page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except TimeoutError:
+            raise
+        except Error as e:
+            log.warning("ページを開けませんでした（%s）: %s", host, e.message.splitlines()[0][:200])
+            if "Download is starting" in str(e) or host in failures:
+                raise
+        page.wait_for_timeout(1500)
+        return page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
     def view(self, url: str, screen: int = 1) -> PageView:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
 
@@ -186,7 +205,7 @@ class WebViewer:
                 page = context.new_page()
                 page.set_default_timeout(15000)
                 try:
-                    response = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    response = self._goto(page, url, proxy.failures, host)
                 except TimeoutError as e:
                     raise BrowserError("ページの表示に時間がかかりすぎたため、開けませんでした。") from e
                 except Error as e:
