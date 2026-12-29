@@ -33,6 +33,10 @@ class BrowserError(RuntimeError):
     """ページを開けなかった（メッセージはそのまま Claude に見せる）。"""
 
 
+class NoAnswer(BrowserError):
+    """サイトのサーバーが応答しなかった。"""
+
+
 @dataclass
 class PageView:
     url: str
@@ -42,6 +46,7 @@ class PageView:
     screenshot: bytes  # JPEG
     has_more_below: bool
     status: int | None
+    via: str = "クラウド"  # どこで開いたか
 
 
 def connect_public(host: str, port: int) -> socket.socket:
@@ -148,8 +153,13 @@ _LINKS_JS = """() => {
 }"""
 
 
+def _failure(reason: str) -> BrowserError:
+    return NoAnswer(reason) if reason == NO_ANSWER else BrowserError(reason)
+
+
 class WebViewer:
-    def __init__(self) -> None:
+    def __init__(self, sandbox: bool = False) -> None:
+        self._sandbox = sandbox  # Chromium 自身の隔離。PC では必ず使う（コンテナの中では使えない）
         self._lock = threading.Lock()  # メモリを使うので、同時に開くのは1つだけ
 
     def view(self, url: str, screen: int = 1) -> PageView:
@@ -161,6 +171,7 @@ class WebViewer:
         with self._lock, GuardProxy() as proxy, sync_playwright() as p:
             browser = p.chromium.launch(
                 env=env,
+                chromium_sandbox=self._sandbox,
                 # <-loopback>: 自分自身（localhost）あての通信も proxy に通して止める
                 proxy={"server": proxy.url, "bypass": "<-loopback>"},
                 args=["--disable-dev-shm-usage", "--disable-quic",
@@ -181,9 +192,9 @@ class WebViewer:
                 except Error as e:
                     if "Download is starting" in str(e):
                         raise BrowserError("PDF などのファイルは開けません。web_fetch で読んでみてください。") from e
-                    raise BrowserError(proxy.failures.get(host, "ページを開けませんでした。")) from e
+                    raise _failure(proxy.failures.get(host, "ページを開けませんでした。")) from e
                 if host in proxy.failures:
-                    raise BrowserError(proxy.failures[host])
+                    raise _failure(proxy.failures[host])
                 try:
                     page.wait_for_load_state("networkidle", timeout=6000)
                 except TimeoutError:
