@@ -1,0 +1,7 @@
+[
+  {"group": "住まい", "on": true, "sites": {"www.shinko-kuki.jp": "シンコー流通サービス", "www.e-fujita.net": "e-fujita.net", "suumo.jp": "SUUMO", "www.homes.co.jp": "ホームズ", "www.athome.co.jp": "アットホーム", "www.chintai.net": "CHINTAI", "realestate.yahoo.co.jp": "Yahoo!不動産"}},
+  {"group": "電車・行き方", "on": true, "sites": {"transit.yahoo.co.jp": "Yahoo!路線情報", "www.navitime.co.jp": "ナビタイム", "www.jorudan.co.jp": "ジョルダン", "ekitan.com": "駅探", "www.jreast.co.jp": "JR東日本", "traininfo.jreast.co.jp": "JR東日本 運行情報", "www.tobu.co.jp": "東武鉄道"}},
+  {"group": "食事・おでかけ", "on": true, "sites": {"tabelog.com": "食べログ", "www.hotpepper.jp": "ホットペッパー", "r.gnavi.co.jp": "ぐるなび", "www.jalan.net": "じゃらん", "travel.rakuten.co.jp": "楽天トラベル", "www.ikyu.com": "一休"}},
+  {"group": "天気・手続き", "on": true, "sites": {"weather.yahoo.co.jp": "Yahoo!天気", "tenki.jp": "tenki.jp", "www.jma.go.jp": "気象庁", "www.hellowork.mhlw.go.jp": "ハローワーク", "www.city.saitama.lg.jp": "さいたま市", "www.city.kuki.lg.jp": "久喜市"}},
+  {"group": "個人情報が多いサイト（注文履歴・住所・予約が見えます）", "on": false, "sites": {"www.amazon.co.jp": "Amazon", "www.rakuten.co.jp": "楽天市場", "www.eki-net.com": "えきねっと"}}
+]

@@ -295,7 +295,9 @@ gcloud run services update couple-concierge --region $REGION \
   - 開けるのは、二人の発言・Web 検索の結果・開いたページのリンクに出てきた URL だけです（ページに書かれた偽の指示で、予定などが URL に埋めこまれて外に送られるのを防ぐため）。
   - サーバー内部のアドレスにはつながりません。
   - クラウドや自動のブラウザからの表示を断るサイトは見られません（2026/12 時点でホームズ、アットホーム、ナビタイム、JR東日本など）。そのときは別のサイトで探すか、スクショをお願いします。
-  - **自宅の PC の専用ブラウザ（任意）**: `PC_AGENT_SECRET` を設定して PC で `pythonw -m couple_calendar.pc_agent 設定.json` を動かしておくと、クラウドからは開けず自宅からは開けるページを PC で開きます。普段の Chrome とは別のまっさらなブラウザで、ログイン情報は使いません。自宅内の機器や localhost にはつながりません。PC が止まっているときはクラウドだけで動きます。
+  - **普段使いの Chrome（任意）**: `extension/` の拡張機能を入れると、許可したサイトだけを PC の Chrome で見られます（ログイン中の内容も。文章だけで写真は撮れません）。
+    - 頼めるのは `EMAIL_SENDER` のメンバー本人だけ。クリックや入力はしません。許可は拡張機能のボタンで付け外しでき、許可していないサイトは Chrome の権限で読めません。
+    - 準備: 乱数の合言葉を `PC_AGENT_SECRET` に設定し、`extension/` を PC に写して、`manifest.json` の `__SERVER__` をこのサービスの URL に書き換え、`config.json` に `{"url": "https://…run.app", "secret": "合言葉"}` を置く。`chrome://extensions` でデベロッパーモードにして「パッケージ化されていない拡張機能を読み込む」。
   - 手元で試すときは `pip install -e ".[browser]"` と `playwright install --only-shell chromium`。
 
 ---
@@ -326,8 +328,7 @@ couple-calendar/
 │   ├── gcal.py        Googleカレンダーの読み書き、担当者の判定、空き時間の計算
 │   ├── tools.py       カレンダー操作ツール（Claude Code と LINE で共通）
 │   ├── concierge.py   LINEのコンシェルジュ（Claude API + ツール + Web 検索）
-│   ├── pc_relay.py    クラウドで開けないページを自宅の PC に頼む（クラウド側）
-│   ├── pc_agent.py    頼まれたページを開いて返す（PC 側）
+│   ├── pc_relay.py    許可したサイトを PC の Chrome で見る（クラウド側。PC 側は extension/）
 │   ├── browser.py     Web ページをブラウザで開いて見る（閲覧専用）
 │   ├── extras.py      LINE専用のツール（リマインド・カレンダー画像・メール送信）
 │   ├── reminders.py   リマインドの予約帳

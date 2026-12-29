@@ -6,3 +6,4 @@ __pycache__/
 *.egg-info/
 sa-key*.json
 deploy/env.yaml
+extension/config.json

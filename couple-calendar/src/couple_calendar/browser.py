@@ -161,8 +161,7 @@ def _failure(reason: str) -> BrowserError:
 
 
 class WebViewer:
-    def __init__(self, sandbox: bool = False) -> None:
-        self._sandbox = sandbox  # Chromium 自身の隔離。PC では必ず使う（コンテナの中では使えない）
+    def __init__(self) -> None:
         self._lock = threading.Lock()  # メモリを使うので、同時に開くのは1つだけ
 
     @staticmethod
@@ -190,7 +189,6 @@ class WebViewer:
         with self._lock, GuardProxy() as proxy, sync_playwright() as p:
             browser = p.chromium.launch(
                 env=env,
-                chromium_sandbox=self._sandbox,
                 # <-loopback>: 自分自身（localhost）あての通信も proxy に通して止める
                 proxy={"server": proxy.url, "bypass": "<-loopback>"},
                 args=["--disable-dev-shm-usage", "--disable-quic",

@@ -53,7 +53,7 @@ class Settings:
     gmail_app_password: str | None = None  # その Gmail のアプリパスワード
     email_sender_key: str = "member1"  # メール送信を頼めるメンバー（Gmail の持ち主）
     web_search: bool = True  # 乗換案内などを Web 検索で調べる
-    pc_agent_secret: str | None = None  # 自宅の PC の専用ブラウザ（pc_agent）との合言葉
+    pc_agent_secret: str | None = None  # PC の Chrome の拡張機能（extension/）との合言葉
     browser: bool = True  # Web ページをブラウザで開いて見る（playwright が入っているときだけ）
 
     def member_by_key(self, key: str) -> Member | None:

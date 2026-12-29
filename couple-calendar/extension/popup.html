@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<style>
+  body { width: 320px; margin: 14px; font: 14px/1.6 system-ui, sans-serif; color: #222; }
+  h1 { font-size: 15px; margin: 0; } h2 { font-size: 12px; margin: 14px 0 4px; color: #666; }
+  #state { font-size: 12px; color: #666; }
+  #toggle { width: 100%; padding: 9px; margin-top: 10px; border: 0; border-radius: 6px; background: #1f6f54; color: #fff; font: inherit; cursor: pointer; }
+  #toggle:disabled { background: #ccc; cursor: default; }
+  ul { list-style: none; margin: 0; padding: 0; } li { display: flex; gap: 8px; justify-content: space-between; overflow-wrap: anywhere; }
+  li button { flex: none; border: 0; background: none; color: #b3261e; cursor: pointer; font: inherit; }
+  #recent { font-size: 12px; max-height: 140px; overflow: auto; }
+</style>
+<h1>りまいんたろう</h1>
+<div id="state"></div>
+<button id="toggle"></button>
+<h2>見てよいサイト（ログイン中の内容も見えます）</h2>
+<ul id="hosts"></ul>
+<a href="options.html" target="_blank">候補からまとめて許可する</a>
+<h2>りまいんたろうが開いたページ</h2>
+<ul id="recent"></ul>
+<script src="popup.js"></script>
+</html>

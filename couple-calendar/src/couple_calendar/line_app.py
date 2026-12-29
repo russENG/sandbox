@@ -5,7 +5,7 @@
   POST /tasks/sync-work-trips   仕事のカレンダーの出張・移動を取り込む（Cloud Scheduler から X-Cron-Secret 付きで呼ぶ）
   POST /tasks/send-reminders    時刻が来たリマインドを送る（Cloud Scheduler から毎分、X-Cron-Secret 付きで呼ぶ）
   GET  /media/<名前>.png        LINE に送ったカレンダー画像（LINE のサーバーが取りに来る）
-  POST /agent/next, /agent/result/<id>  自宅の PC の専用ブラウザとのやりとり（X-Agent-Secret 付き）
+  POST /agent/next, /agent/result/<id>  PC の Chrome の拡張機能とのやりとり（X-Agent-Secret 付き）
   GET  /healthz                 ヘルスチェック
 
 テキストと画像のメッセージを受け付ける。
@@ -566,7 +566,12 @@ def create_app(
 
     @app.post("/agent/next")
     async def agent_next(request: Request) -> dict:
-        return get_relay(request).next_job()
+        relay = get_relay(request)
+        try:
+            hosts = (await request.json()).get("hosts") or []
+        except (ValueError, AttributeError):
+            hosts = []
+        return relay.next_job(hosts if isinstance(hosts, list) else [])
 
     @app.post("/agent/result/{job_id}")
     async def agent_result(job_id: str, request: Request) -> dict:
