@@ -21,6 +21,7 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime
+from importlib.util import find_spec
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
@@ -53,6 +54,7 @@ from linebot.v3.webhooks import (
 from .concierge import IMAGE_ONLY_TEXT, Concierge
 from .config import Member, Settings, get_settings
 from .extras import Extras, GmailSender, MediaStore
+from .browser import WebViewer
 from .gcal import CoupleCalendar
 from .history import ChatHistory
 from .images import ImageInput, prepare_image
@@ -124,7 +126,7 @@ def _record_text(answer: str) -> str:
     """履歴に残す返信の文章（メールの下書きやリマインドの予約内容、画像を送ったことも含める）。"""
     parts = [*getattr(answer, "notices", ()), str(answer)]
     if getattr(answer, "image_urls", ()):
-        parts.append(f"（カレンダーの画像を{len(answer.image_urls)}枚送信）")
+        parts.append(f"（画像を{len(answer.image_urls)}枚送信）")
     return "\n".join(parts)
 
 
@@ -475,7 +477,8 @@ def _default_bot() -> LineBot:
         if settings.gmail_address and settings.gmail_app_password
         else None
     )
-    extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer)
+    browser = WebViewer() if settings.browser and find_spec("playwright") else None
+    extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer, browser=browser)
     history = ChatHistory(store, settings.timezone)
     concierge = Concierge(settings, calendar, extras=extras, history=history)
     return LineBot(settings, concierge, reminders=reminders, media=media, history=history)
@@ -551,7 +554,7 @@ def create_app(
         data = await run_in_threadpool(bot.media.get, name) if bot.media else None
         if data is None:
             raise HTTPException(status_code=404, detail="not found")
-        return Response(content=data, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+        return Response(content=data, media_type="image/jpeg" if name.endswith(".jpg") else "image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     return app
 

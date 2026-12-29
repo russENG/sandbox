@@ -41,7 +41,7 @@ def build_instructions(settings: Settings) -> str:
     ]
     if any(m.work_calendar_id for m in settings.members):
         lines.append(
-            "仕事のカレンダーの出張・移動を共有カレンダーに写すように頼まれたら、list_work_events で読み、"
+            "仕事のカレンダーの出張・外出・移動を共有カレンダーに写すように頼まれたら、list_work_events で読み、"
             "その説明のルールに従って create_event で登録してください。期間の指定がなければ今日から8週間先までです。"
         )
     if me:

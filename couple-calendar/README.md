@@ -25,11 +25,12 @@
 | 空き時間探し | 「来週、ふたりとも空いてる夜は？」（各自の個人カレンダーも見られます） |
 | 画像から登録 | 学校のお便り・チラシ・招待状・予約完了画面のスクショを送ると、日時を読み取って登録 |
 | 文章から登録 | 予定が書かれたメールやメッセージを貼り付けて送ると、そこから登録 |
-| 仕事の出張・移動 | 仕事のカレンダーから出張・移動だけを3日に1回自動で写す。「仕事の出張を入れて」と頼めばすぐ写す（任意） |
+| 仕事の出張・外出・移動 | 仕事のカレンダーから出張・外出・移動だけを毎朝自動で写す。「仕事の出張を入れて」と頼めばすぐ写す（任意） |
 | リマインド | 「明日の7時に燃えるごみって教えて」「歯医者の1時間前に声かけて」「はなこに18時に牛乳って送って」 |
 | カレンダーの画像 | 「今週の予定を画像で」「来月のカレンダー見せて」（週の予定表・月のカレンダーを画像で送る） |
 | メールを送る | 「不動産屋に日曜希望ってメールして」→ 下書きを見せて「送って」で送信（Gmail の持ち主だけ・任意） |
 | 乗換案内・経路 | 「新宿から箱根湯本まで何時の電車に乗ればいい？」（Web で調べて答える） |
+| ブラウザでページを見る | 「https://… これ見て」「運行情報の画面を見せて」（見るだけ。ログイン・予約・購入はしない） |
 
 予定には **担当者**（夫・妻・ふたり）が付きます。担当者ごとに予定の色が変わるので、カレンダーアプリでもひと目で分かります。カレンダーアプリから直接入れた予定も、色か作成者のアカウントで担当者を見分けます。
 
@@ -117,9 +118,9 @@ echo $SA   # このメールアドレスを次の手順で使う
 サービスアカウントに **「予定の表示（時間枠のみ、詳細は非表示）」** で共有し、`.env` の
 `MEMBERx_PERSONAL_CALENDAR_ID` にそのGmailアドレスを入れます。中身（タイトルなど）は見えず、「埋まっている時間」だけが使われます。
 
-#### 1-4. （任意）仕事のカレンダーから出張・移動を入れる
+#### 1-4. （任意）仕事のカレンダーから出張・外出・移動を入れる
 
-別のGoogleアカウント（会社のアカウントなど）のカレンダーを読んで、出張・移動の予定を共有カレンダーに写せます。アカウントを切り替える必要はなく、個人カレンダーと同じく、サービスアカウントに共有するだけです。
+別のGoogleアカウント（会社のアカウントなど）のカレンダーを読んで、出張・外出・移動の予定を共有カレンダーに写せます。アカウントを切り替える必要はなく、個人カレンダーと同じく、サービスアカウントに共有するだけです。
 
 1. **仕事のアカウント** でパソコンのGoogleカレンダーを開き、自分のカレンダーの「設定と共有」→「特定のユーザーまたはグループと共有する」で、サービスアカウントのメールアドレス（`$SA`）を追加
 2. 権限で **「予定の表示（すべての予定の詳細）」** を選ぶ
@@ -135,7 +136,7 @@ echo $SA   # このメールアドレスを次の手順で使う
 - 取引先名や会議の中身は書かず、「出張（大阪）」「移動（東京→新大阪）」のように写します。
 - 同じ出張をもう一度写すと、新しく作らずに上書きします。日程が変わったら、もう一度頼めば直ります。
 - 空き時間探しでも、仕事の予定で埋まっている時間を考慮します。
-- 手順6を設定すると、3日に1回自動で取り込みます。
+- 手順6を設定すると、毎朝自動で取り込みます。
 
 ### 2. Claude Code から使う
 
@@ -205,7 +206,7 @@ gcloud run deploy couple-concierge \
   --source . --region $REGION \
   --service-account $SA \
   --allow-unauthenticated \
-  --max-instances 1 --timeout 600 \
+  --max-instances 1 --timeout 600 --memory 2Gi \
   --env-vars-file deploy/env.yaml \
   --set-secrets ANTHROPIC_API_KEY=anthropic-api-key:latest,LINE_CHANNEL_SECRET=line-channel-secret:latest,LINE_CHANNEL_ACCESS_TOKEN=line-channel-access-token:latest,CRON_SECRET=cron-secret:latest
 ```
@@ -222,20 +223,20 @@ gcloud run deploy couple-concierge \
 
 これで完成です。LINEで「今週の予定は？」と送ったり、お便りの写真を送ったりしてみてください。
 
-### 6. （任意）仕事のカレンダーを3日に1回自動で取り込む
+### 6. （任意）仕事のカレンダーを毎朝自動で取り込む
 
-手順1-4で仕事のカレンダーを設定していれば、Cloud Scheduler から3日に1回、出張・移動を自動で取り込めます。LINEには何も送らず、カレンダーに反映するだけです。
+手順1-4で仕事のカレンダーを設定していれば、Cloud Scheduler から毎朝、出張・外出・移動を自動で取り込めます。LINEには何も送らず、カレンダーに反映するだけです。
 
 1回ごとに、次の2つを行います。
 
 - **片付け**: 写した予定のうち、仕事のカレンダーで消された・取り消された・欠席にした・8週間より先へ延期されたものを削除する（プログラムで確実に行う）
-- **取り込み**: 今日から8週間先までの仕事の予定を読み、出張・移動を写す。前に写したものは、日時や行き先が変わったときだけ上書きする（Claudeが判断。自動なので質問はせず、迷うものは写さない）
+- **取り込み**: 今日から8週間先までの仕事の予定を読み、出張・外出・移動を写す。前に写したものは、日時や行き先が変わったときだけ上書きする（Claudeが判断。自動なので質問はせず、迷うものは写さない）
 
 ```bash
 gcloud services enable cloudscheduler.googleapis.com
 URL=$(gcloud run services describe couple-concierge --region $REGION --format 'value(status.url)')
 gcloud scheduler jobs create http couple-work-trips \
-  --location $REGION --schedule "0 6 */3 * *" --time-zone "Asia/Tokyo" \
+  --location $REGION --schedule "0 6 * * *" --time-zone "Asia/Tokyo" \
   --uri "$URL/tasks/sync-work-trips" --http-method POST \
   --headers "X-Cron-Secret=$(gcloud secrets versions access latest --secret cron-secret)" \
   --attempt-deadline 600s
@@ -244,7 +245,7 @@ gcloud scheduler jobs create http couple-work-trips \
 gcloud scheduler jobs run couple-work-trips --location $REGION
 ```
 
-- `0 6 */3 * *` は「毎月1日・4日・7日…28日（31日まである月は31日も）の朝6時」です。月をまたぐときだけ、間が1〜2日になることがあります。
+- `0 6 * * *` は「毎朝6時」です。外出は直前に入ることが多いので毎日にしています。
 - 結果は Cloud Run のログに「仕事のカレンダーの自動取り込み」として残ります。
 - 手元で1回だけ試すときは `uv run couple-calendar-sync`（`.env` に `ANTHROPIC_API_KEY` が必要）。
 - 見る期間は `WORK_SYNC_DAYS`（日数、既定56日＝8週間）で変えられます。
@@ -289,6 +290,11 @@ gcloud run services update couple-concierge --region $REGION \
 ```
 
 - **乗換案内・経路** は Claude の Web 検索（`web_search` / `web_fetch`）で調べます。設定は不要です。止めるときは `WEB_SEARCH=false`。
+- **ブラウザ** は、サーバーの中の画面なし Chromium でページを開きます。メモリが 2GiB 必要です（`--memory 2Gi`）。止めるときは `BROWSER=false`。
+  - 見るだけです。Cookie やログイン情報は持たず、毎回まっさらな状態で開きます。
+  - 開けるのは、二人の発言・Web 検索の結果・開いたページのリンクに出てきた URL だけです（ページに書かれた偽の指示で、予定などが URL に埋めこまれて外に送られるのを防ぐため）。
+  - サーバー内部のアドレスにはつながりません。
+  - 手元で試すときは `pip install -e ".[browser]"` と `playwright install --only-shell chromium`。
 
 ---
 
@@ -307,7 +313,7 @@ gcloud run services update couple-concierge --region $REGION \
 - **LINE**: 無料プランで使えます。コンシェルジュの返事はすべて「返信」なので、月の通数に数えられません（返信が間に合わなかったときのプッシュと、リマインドだけが数に入ります。無料プランは月200通）。
 - **Cloud Run / Secret Manager / Cloud Scheduler**: 夫婦で使う程度なら、ほぼ無料枠に収まります（Cloud Scheduler は3ジョブまで無料）。
 - **Cloud Storage**: リマインド・画像は小さいので、ほぼ無料です。
-- **Claude API**: やりとり1回ごとに使った分だけかかります。乗換案内などで Web 検索を使うと、検索1回ごとに少し上乗せされます（1,000回で10ドル）。画像は文字だけより多めにかかります。仕事のカレンダーの自動取り込みも、3日に1回その分がかかります。安くしたいときは `CLAUDE_EFFORT=low` にするか、`CLAUDE_MODEL` をより安いモデルに変えてください。
+- **Claude API**: やりとり1回ごとに使った分だけかかります。乗換案内などで Web 検索を使うと、検索1回ごとに少し上乗せされます（1,000回で10ドル）。画像は文字だけより多めにかかります。仕事のカレンダーの自動取り込みも、毎朝その分がかかります。安くしたいときは `CLAUDE_EFFORT=low` にするか、`CLAUDE_MODEL` をより安いモデルに変えてください。
 
 ## ファイル構成
 
@@ -318,6 +324,7 @@ couple-calendar/
 │   ├── gcal.py        Googleカレンダーの読み書き、担当者の判定、空き時間の計算
 │   ├── tools.py       カレンダー操作ツール（Claude Code と LINE で共通）
 │   ├── concierge.py   LINEのコンシェルジュ（Claude API + ツール + Web 検索）
+│   ├── browser.py     Web ページをブラウザで開いて見る（閲覧専用）
 │   ├── extras.py      LINE専用のツール（リマインド・カレンダー画像・メール送信）
 │   ├── reminders.py   リマインドの予約帳
 │   ├── calimage.py    カレンダーの画像を描く
@@ -326,7 +333,7 @@ couple-calendar/
 │   ├── images.py      LINEで受け取った画像の縮小・向きの補正
 │   ├── line_app.py    LINEのWebhookサーバー（FastAPI）
 │   ├── mcp_server.py  Claude Code用のMCPサーバー
-│   └── work_sync.py   仕事のカレンダーの自動取り込み（3日に1回）
+│   └── work_sync.py   仕事のカレンダーの自動取り込み（毎朝）
 ├── tests/             テスト（Googleカレンダー・Claude API・LINEはモックで確認）
 ├── deploy/env.example.yaml
 ├── Dockerfile
