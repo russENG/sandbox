@@ -22,6 +22,11 @@ VIEW_WIDTH, VIEW_HEIGHT = 430, 1400  # スマホで読みやすい幅
 TEXT_LIMIT = 12000
 LINK_LIMIT = 80
 ALLOWED_PORTS = (80, 443)
+REFUSED_STATUS = (401, 403, 405, 429)  # 自動のブラウザやクラウドからの表示を断るサイトが返す番号
+NO_ANSWER = (
+    "サイトのサーバーが接続に応答しませんでした。クラウドのサーバーからの接続を止めているサイトか、一時的に止まっているサイトです。"
+    "スマホでは開けることが多いです。"
+)
 
 
 class BrowserError(RuntimeError):
@@ -81,7 +86,13 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                             if h.split(b":", 1)[0].strip().lower() not in (b"connection", b"proxy-connection")]
                     upstream.sendall(b"\r\n".join([f"{method} {path} {version}".encode("latin-1"), *kept,
                                                     b"Connection: close"]) + b"\r\n\r\n" + body)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                name = (urlsplit(target).hostname if "://" in target else target.rpartition(":")[0]) or ""
+                self.server.failures[name.lower()] = (  # type: ignore[attr-defined]
+                    "このアドレスは開けません。" if isinstance(e, (PermissionError, ValueError))
+                    else "サイトのアドレスが見つかりませんでした。URL が間違っているかもしれません。" if isinstance(e, socket.gaierror)
+                    else NO_ANSWER
+                )
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return
             self._relay(client, upstream)
@@ -110,6 +121,7 @@ class GuardProxy(socketserver.ThreadingTCPServer):
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _ProxyHandler)
+        self.failures: dict[str, str] = {}  # つなげなかったホスト名 → 理由
 
     def __enter__(self) -> "GuardProxy":
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -145,6 +157,7 @@ class WebViewer:
 
         # Chromium には、API キーなどの入った環境変数を渡さない
         env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "HOME", "LANG", "TEMP", "TMP", "SYSTEMROOT")}
+        host = (urlsplit(url).hostname or "").lower()
         with self._lock, GuardProxy() as proxy, sync_playwright() as p:
             browser = p.chromium.launch(
                 env=env,
@@ -168,7 +181,9 @@ class WebViewer:
                 except Error as e:
                     if "Download is starting" in str(e):
                         raise BrowserError("PDF などのファイルは開けません。web_fetch で読んでみてください。") from e
-                    raise BrowserError("ページを開けませんでした。") from e
+                    raise BrowserError(proxy.failures.get(host, "ページを開けませんでした。")) from e
+                if host in proxy.failures:
+                    raise BrowserError(proxy.failures[host])
                 try:
                     page.wait_for_load_state("networkidle", timeout=6000)
                 except TimeoutError:
