@@ -10,6 +10,7 @@ JavaScript で表示されるページも読め、画面の写真も撮れる。
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import select
 import socket
@@ -18,14 +19,25 @@ import threading
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+log = logging.getLogger(__name__)
+
 VIEW_WIDTH, VIEW_HEIGHT = 430, 1400  # スマホで読みやすい幅
 TEXT_LIMIT = 12000
 LINK_LIMIT = 80
 ALLOWED_PORTS = (80, 443)
+REFUSED_STATUS = (401, 403, 405, 429)  # 自動のブラウザやクラウドからの表示を断るサイトが返す番号
+NO_ANSWER = (
+    "サイトのサーバーが接続に応答しませんでした。クラウドのサーバーからの接続を止めているサイトか、一時的に止まっているサイトです。"
+    "スマホでは開けることが多いです。"
+)
 
 
 class BrowserError(RuntimeError):
     """ページを開けなかった（メッセージはそのまま Claude に見せる）。"""
+
+
+class NoAnswer(BrowserError):
+    """サイトのサーバーが応答しなかった。"""
 
 
 @dataclass
@@ -37,6 +49,7 @@ class PageView:
     screenshot: bytes  # JPEG
     has_more_below: bool
     status: int | None
+    via: str = "クラウド"  # どこで開いたか
 
 
 def connect_public(host: str, port: int) -> socket.socket:
@@ -81,7 +94,13 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                             if h.split(b":", 1)[0].strip().lower() not in (b"connection", b"proxy-connection")]
                     upstream.sendall(b"\r\n".join([f"{method} {path} {version}".encode("latin-1"), *kept,
                                                     b"Connection: close"]) + b"\r\n\r\n" + body)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                name = (urlsplit(target).hostname if "://" in target else target.rpartition(":")[0]) or ""
+                self.server.failures[name.lower()] = (  # type: ignore[attr-defined]
+                    "このアドレスは開けません。" if isinstance(e, (PermissionError, ValueError))
+                    else "サイトのアドレスが見つかりませんでした。URL が間違っているかもしれません。" if isinstance(e, socket.gaierror)
+                    else NO_ANSWER
+                )
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return
             self._relay(client, upstream)
@@ -110,6 +129,7 @@ class GuardProxy(socketserver.ThreadingTCPServer):
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _ProxyHandler)
+        self.failures: dict[str, str] = {}  # つなげなかったホスト名 → 理由
 
     def __enter__(self) -> "GuardProxy":
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -136,15 +156,36 @@ _LINKS_JS = """() => {
 }"""
 
 
+def _failure(reason: str) -> BrowserError:
+    return NoAnswer(reason) if reason == NO_ANSWER else BrowserError(reason)
+
+
 class WebViewer:
     def __init__(self) -> None:
         self._lock = threading.Lock()  # メモリを使うので、同時に開くのは1つだけ
+
+    @staticmethod
+    def _goto(page, url: str, failures: dict[str, str], host: str):
+        """ページを開く。証明書の不足分の取得が間に合わないなど、一時的な失敗なら1回だけ開き直す。"""
+        from playwright.sync_api import Error, TimeoutError
+
+        try:
+            return page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except TimeoutError:
+            raise
+        except Error as e:
+            log.warning("ページを開けませんでした（%s）: %s", host, e.message.splitlines()[0][:200])
+            if "Download is starting" in str(e) or host in failures:
+                raise
+        page.wait_for_timeout(1500)
+        return page.goto(url, wait_until="domcontentloaded", timeout=30000)
 
     def view(self, url: str, screen: int = 1) -> PageView:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
 
         # Chromium には、API キーなどの入った環境変数を渡さない
         env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "HOME", "LANG", "TEMP", "TMP", "SYSTEMROOT")}
+        host = (urlsplit(url).hostname or "").lower()
         with self._lock, GuardProxy() as proxy, sync_playwright() as p:
             browser = p.chromium.launch(
                 env=env,
@@ -162,13 +203,15 @@ class WebViewer:
                 page = context.new_page()
                 page.set_default_timeout(15000)
                 try:
-                    response = page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    response = self._goto(page, url, proxy.failures, host)
                 except TimeoutError as e:
                     raise BrowserError("ページの表示に時間がかかりすぎたため、開けませんでした。") from e
                 except Error as e:
                     if "Download is starting" in str(e):
                         raise BrowserError("PDF などのファイルは開けません。web_fetch で読んでみてください。") from e
-                    raise BrowserError("ページを開けませんでした。") from e
+                    raise _failure(proxy.failures.get(host, "ページを開けませんでした。")) from e
+                if host in proxy.failures:
+                    raise _failure(proxy.failures[host])
                 try:
                     page.wait_for_load_state("networkidle", timeout=6000)
                 except TimeoutError:

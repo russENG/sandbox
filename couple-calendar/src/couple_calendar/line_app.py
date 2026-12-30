@@ -5,6 +5,7 @@
   POST /tasks/sync-work-trips   仕事のカレンダーの出張・移動を取り込む（Cloud Scheduler から X-Cron-Secret 付きで呼ぶ）
   POST /tasks/send-reminders    時刻が来たリマインドを送る（Cloud Scheduler から毎分、X-Cron-Secret 付きで呼ぶ）
   GET  /media/<名前>.png        LINE に送ったカレンダー画像（LINE のサーバーが取りに来る）
+  POST /agent/next, /agent/result/<id>  PC の Chrome の拡張機能とのやりとり（X-Agent-Secret 付き）
   GET  /healthz                 ヘルスチェック
 
 テキストと画像のメッセージを受け付ける。
@@ -16,6 +17,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import threading
 import time
@@ -58,6 +60,7 @@ from .browser import WebViewer
 from .gcal import CoupleCalendar
 from .history import ChatHistory
 from .images import ImageInput, prepare_image
+from .pc_relay import MAX_RESULT_BYTES, FallbackViewer, PcRelay
 from .reminders import ReminderBook
 from .store import GcsStore, MemoryStore
 from .work_sync import WorkTripSync, build_sync
@@ -167,6 +170,7 @@ class LineBot:
         self.reminders = reminders
         self.media = media
         self.history = history
+        self.pc_relay: PcRelay | None = None
         self.parser = WebhookParser(settings.line_channel_secret)
         self._line_config = Configuration(access_token=settings.line_channel_access_token)
         self._clock = clock
@@ -478,10 +482,15 @@ def _default_bot() -> LineBot:
         else None
     )
     browser = WebViewer() if settings.browser and find_spec("playwright") else None
+    pc_relay = PcRelay() if browser and settings.pc_agent_secret else None
+    if browser and pc_relay:
+        browser = FallbackViewer(browser, pc_relay)
     extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer, browser=browser)
     history = ChatHistory(store, settings.timezone)
     concierge = Concierge(settings, calendar, extras=extras, history=history)
-    return LineBot(settings, concierge, reminders=reminders, media=media, history=history)
+    bot = LineBot(settings, concierge, reminders=reminders, media=media, history=history)
+    bot.pc_relay = pc_relay
+    return bot
 
 
 def create_app(
@@ -547,6 +556,38 @@ def create_app(
         check_cron(request, bot.settings.cron_secret)
         now = bot.concierge.calendar.now()
         return {"sent": await run_in_threadpool(bot.send_due_reminders, now)}
+
+    def get_relay(request: Request) -> PcRelay:
+        bot = get_bot()
+        secret, given = bot.settings.pc_agent_secret, request.headers.get("x-agent-secret", "")
+        if bot.pc_relay is None or not secret or not hmac.compare_digest(given.encode(), secret.encode()):
+            raise HTTPException(status_code=403, detail="forbidden")
+        return bot.pc_relay
+
+    @app.post("/agent/next")
+    async def agent_next(request: Request) -> dict:
+        relay = get_relay(request)
+        try:
+            hosts = (await request.json()).get("hosts") or []
+        except (ValueError, AttributeError):
+            hosts = []
+        return relay.next_job(hosts if isinstance(hosts, list) else [])
+
+    @app.post("/agent/result/{job_id}")
+    async def agent_result(job_id: str, request: Request) -> dict:
+        relay = get_relay(request)
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_RESULT_BYTES:
+                raise HTTPException(status_code=413, detail="too large")
+        try:
+            result = json.loads(body)
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=400, detail="bad request")
+        return {"ok": relay.finish(job_id, result)}
 
     @app.get("/media/{name}")
     async def media(name: str) -> Response:

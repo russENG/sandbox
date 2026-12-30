@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+from dataclasses import replace
 
 import pytest
 
@@ -71,6 +72,26 @@ def test_only_urls_seen_in_talk_or_pages_are_opened(extras):
     for bad in ("file:///etc/passwd", "javascript:alert(1)", "https://"):
         with pytest.raises(CalendarError):
             _view(extras, turn, bad, tools=tools)
+
+
+def test_refused_page_is_marked(extras):
+    turn = _turn("https://zoo.example/")
+    view = extras.browser.view
+    extras.browser.view = lambda *a: replace(view(*a), status=403)
+    assert "断った" in json.loads(_view(extras, turn, "https://zoo.example/")[0]["text"])["refused"]
+
+
+@pytest.mark.parametrize("error,expected", [
+    (TimeoutError(), "応答しませんでした"), (socket.gaierror(), "見つかりません"), (PermissionError(), "開けません")])
+def test_proxy_remembers_why_it_failed(monkeypatch, error, expected):
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(browser, "connect_public", fail)
+    with GuardProxy() as proxy, socket.create_connection(proxy.server_address, timeout=5) as s:
+        s.sendall(b"CONNECT Shop.example:443 HTTP/1.1\r\n\r\n")
+        assert s.recv(100).startswith(b"HTTP/1.1 403")
+        assert expected in proxy.failures["shop.example"]
 
 
 def test_page_limit_and_errors(extras):

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "りまいんたろう",
+  "version": "1.0",
+  "description": "許可したサイトだけを、りまいんたろうが見られるようにします（見るだけ）。",
+  "minimum_chrome_version": "116",
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "りまいんたろう", "default_popup": "popup.html" },
+  "options_page": "options.html",
+  "permissions": ["alarms", "scripting", "storage", "activeTab"],
+  "host_permissions": ["__SERVER__/*"],
+  "optional_host_permissions": ["https://*/*"]
+}
