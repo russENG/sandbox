@@ -309,6 +309,9 @@ gcloud run services update couple-concierge --region $REGION \
 - 文字の多いお便りは、紙全体がまっすぐ写るように撮ると読み取りが正確になります。
 - 話の流れは30分覚えています（「それ19時に変えて」が通じます）。30分以上あいても、トークの履歴（直近2日分）を読み直してから答えるので、「これで入れといて」が通じます。話題を変えたいときは「リセット」と送ります。
 - LINE の「リプライ」（メッセージを長押し →「リプライ」）で返事をすると、どのメッセージへの返事かを正確に読みます。
+- **Claude へのお願い（任意）**: `CLAUDE_REQUESTS=true` にすると、持ち主（`EMAIL_SENDER`）が「Claudeに頼んで」と言った内容を `requests/` に置きます。
+  - PC の Claude Code が `python -m couple_calendar.request_cli watch --bucket $BUCKET` で待ち、作業のあと `reply ID FILE` で LINE に返します（gcloud のログインを使うので鍵は不要。届くまで最大1分）。
+  - PC で Claude Code が動いていない間のお願いは、箱に残ります。返事はプッシュなので、月の無料通数に数えられます。
 - リマインドを予約すると「⏰ リマインドを予約しました」と日時・送り先・内容が必ず届きます。これが届かなければ予約されていません。
 - 「ID」と送ると、自分のユーザーIDとトークのIDを返します。
 
@@ -332,6 +335,7 @@ couple-calendar/
 │   ├── browser.py     Web ページをブラウザで開いて見る（閲覧専用）
 │   ├── extras.py      LINE専用のツール（リマインド・カレンダー画像・メール送信）
 │   ├── reminders.py   リマインドの予約帳
+│   ├── requests.py    Claude Code への「お願い箱」（request_cli.py は PC 側）
 │   ├── calimage.py    カレンダーの画像を描く
 │   ├── history.py     トークの履歴の記録
 │   ├── store.py       リマインドなどの置き場所（Cloud Storage）

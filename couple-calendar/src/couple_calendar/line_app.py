@@ -62,6 +62,7 @@ from .history import ChatHistory
 from .images import ImageInput, prepare_image
 from .pc_relay import MAX_RESULT_BYTES, FallbackViewer, PcRelay
 from .reminders import ReminderBook
+from .requests import RequestBox
 from .store import GcsStore, MemoryStore
 from .work_sync import WorkTripSync, build_sync
 
@@ -254,7 +255,8 @@ class LineBot:
             return 0
         sent = 0
         for r in self.reminders.take_due(now):
-            text = f"【リマインド】\n{r['message']}"
+            title = r.get("title")  # Claude Code からの報告なら入っている
+            text = f"{title or '【リマインド】'}\n{r['message']}"
             try:
                 ids = self.push(r["to"], text)
             except Exception:
@@ -263,7 +265,7 @@ class LineBot:
                 continue
             sent += 1
             log.info("リマインドを送りました: id=%s at=%s to=%s", r.get("id"), r.get("at"), r.get("to"))
-            self._record(r["to"], f"{self.settings.concierge_name}（リマインド）", text, at=now, message_ids=ids or ())
+            self._record(r["to"], title or f"{self.settings.concierge_name}（リマインド）", text, at=now, message_ids=ids or ())
         return sent
 
     # ------------------------------------------------------------------ Webhook
@@ -485,7 +487,8 @@ def _default_bot() -> LineBot:
     pc_relay = PcRelay() if browser and settings.pc_agent_secret else None
     if browser and pc_relay:
         browser = FallbackViewer(browser, pc_relay)
-    extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer, browser=browser)
+    extras = Extras(settings, calendar, store, reminders, media=media, mailer=mailer, browser=browser,
+                    requests=RequestBox(store) if settings.claude_requests else None)
     history = ChatHistory(store, settings.timezone)
     concierge = Concierge(settings, calendar, extras=extras, history=history)
     bot = LineBot(settings, concierge, reminders=reminders, media=media, history=history)

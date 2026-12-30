@@ -25,7 +25,8 @@ class ReminderBook:
     def _key(self, when: datetime, reminder_id: str) -> str:
         return f"{PREFIX}{when.astimezone(self.tz):{STAMP}}-{reminder_id}.json"
 
-    def add(self, *, to: str, chat_id: str | None, when: datetime, message: str, created_by: str | None) -> dict:
+    def add(self, *, to: str, chat_id: str | None, when: datetime, message: str, created_by: str | None,
+            title: str | None = None) -> dict:
         reminder = {
             "id": secrets.token_hex(4),
             "to": to,  # 送り先（トークのID または ユーザーID）
@@ -34,6 +35,8 @@ class ReminderBook:
             "message": message,
             "created_by": created_by,
         }
+        if title:  # リマインドではなく、Claude Code からの報告（request_cli.py）
+            reminder["title"] = title
         put_json(self.store, self._key(when, reminder["id"]), reminder)
         return reminder
 
@@ -46,7 +49,7 @@ class ReminderBook:
         return out
 
     def list(self, chat_id: str | None) -> list[dict]:
-        return [r for _, r in self._entries() if r.get("chat_id") == chat_id]
+        return [r for _, r in self._entries() if r.get("chat_id") == chat_id and not r.get("title")]
 
     def cancel(self, chat_id: str | None, reminder_id: str) -> dict | None:
         for key, r in self._entries():
