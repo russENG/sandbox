@@ -22,6 +22,7 @@ from .browser import REFUSED_STATUS, TEXT_LIMIT, BrowserError, WebViewer
 from .config import Settings
 from .gcal import CalendarError, CoupleCalendar, weekday_ja
 from .reminders import ReminderBook
+from .requests import MAX_OPEN, RequestBox
 from .store import Store, get_json, put_json
 
 MAX_REMINDER_DAYS = 400
@@ -42,6 +43,7 @@ class Turn:
     image_urls: list[str] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)  # Claude の返信とは別に、そのまま届ける文章
     page_views: int = 0
+    said: str = ""  # 発言そのまま
     known_text: Callable[[], str] = lambda: ""  # 二人の発言と Web 検索の結果（view_page で開いてよい URL を確かめる）
 
 
@@ -113,6 +115,7 @@ class Extras:
     media: MediaStore | None = None
     mailer: GmailSender | None = None
     browser: WebViewer | None = None
+    requests: RequestBox | None = None
 
 
 def _addresses(value: str | list[str] | None) -> list[str]:
@@ -375,9 +378,46 @@ def build_extra_tools(x: Extras) -> list[Callable[..., Any]]:
                                          "data": base64.b64encode(page.screenshot).decode("ascii")}},
         ]
 
+    # ---- Claude Code へのお願い
+
+
+    def ask_claude(request: str) -> str:
+        """あなたにはできない仕事を、持ち主の PC の Claude Code に頼む（お願い箱に入れる）。
+
+        りまいんたろう自身の不具合の修正・機能の追加、時間のかかる調べもの、文章づくりなどに使う。
+        持ち主本人が「Claudeに頼んで」「直してもらって」などと頼んだときだけ使える。すぐには終わらず、結果はあとでこのトークに届く。
+
+        Args:
+            request: 頼む内容。会話を知らない相手に伝わるよう、何が起きたか・どうしてほしいか・関係する日時や URL を書く。
+                本人が言っていないことは足さない。パスワードなどは書かない。
+        """
+        turn = _turn()
+        owner = x.settings.member_by_key(x.settings.email_sender_key)
+        if turn.speaker_key != x.settings.email_sender_key:
+            raise CalendarError(f"Claude へのお願いは{owner.name if owner else '持ち主'}さんからだけ受け付けています。")
+        if not request.strip():
+            raise CalendarError("お願いの内容が空です。")
+        if len(x.requests.list()) >= MAX_OPEN:  # type: ignore[union-attr]
+            raise CalendarError("お願い箱がいっぱいです。前のお願いが終わるのを待ってください。")
+        item = x.requests.add(  # type: ignore[union-attr]
+            chat_id=turn.chat_id, requested_by=turn.speaker_name or "", request=request.strip()[:4000],
+            said=turn.said[:4000], now=x.calendar.now(),
+        )
+        turn.notices.append(f"📮 Claude へのお願い（{item['id']}）\n{item['request']}")
+        return _json({"ok": True, "id": item["id"],
+                      "note": "内容はトークに自動で届きます。PC で Claude が動いている間に進み、結果はこのトークに届きます。"})
+
+
+    def list_claude_requests() -> str:
+        """このトークから Claude に頼んで、まだ終わっていないお願いの一覧。"""
+        items = [{k: i[k] for k in ("id", "at", "request")} for i in x.requests.list(_turn().chat_id)]  # type: ignore[union-attr]
+        return _json({"count": len(items), "requests": items})
+
     tools: list[Callable[..., Any]] = [create_reminder, list_reminders, cancel_reminder]
     if x.browser is not None:
         tools.append(view_page)
+    if x.requests is not None:
+        tools += [ask_claude, list_claude_requests]
     if x.media is not None:
         tools.append(send_calendar_image)
     if x.mailer is not None:
